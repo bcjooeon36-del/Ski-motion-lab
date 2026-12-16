@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#071426">
+<title>SKI MOTION LAB</title>
+<style>
+:root{color-scheme:dark;--bg:#071426;--panel:#10233d;--line:#28415f;--muted:#9fb2ca;--cyan:#55d6d0;--lime:#a4f2c0;--white:#f4f8ff}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#071426,#0b1c31);color:var(--white);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+header{padding:24px 18px 14px;position:sticky;top:0;background:#071426ed;backdrop-filter:blur(14px);z-index:3;border-bottom:1px solid #203650}
+.brand{font-size:12px;letter-spacing:3px;color:var(--cyan);font-weight:800}.heading{font-size:25px;font-weight:850;margin:7px 0 3px}.sub{font-size:13px;color:var(--muted)}
+main{max-width:760px;margin:auto;padding:16px 14px 50px}.card{background:linear-gradient(145deg,#122944,#0d2037);border:1px solid var(--line);border-radius:18px;padding:15px;margin:12px 0;box-shadow:0 12px 30px #0002}
+h2{font-size:16px;margin:0 0 12px}.hint{font-size:12px;color:var(--muted);line-height:1.55}
+button,.upload{border:0;border-radius:13px;padding:13px 15px;background:var(--cyan);color:#05202b;font-weight:800;font-size:14px;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer}
+button.secondary{background:#203b59;color:#e9f4ff;border:1px solid #365574}
+input[type=file]{display:none}.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
+video{width:100%;max-height:58vh;background:#020812;border-radius:14px;display:block}
+.stage{position:relative}.stage canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.status{font-size:12px;color:var(--cyan);margin-top:10px;min-height:18px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.metric{background:#091a2c;border:1px solid #223c58;border-radius:13px;padding:12px}.metric .name{font-size:11px;color:var(--muted)}.metric .value{font-size:25px;font-weight:850;margin-top:5px;font-variant-numeric:tabular-nums}.metric .unit{font-size:12px;color:var(--muted)}
+canvas#chart{width:100%;height:145px;background:#091a2c;border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:10px 7px;border-bottom:1px solid #243b55;text-align:left}th{color:var(--muted);font-weight:600}
+.note{border-left:3px solid #e6b85c;padding:9px 11px;background:#2b261b;color:#f3dfb4;border-radius:7px;font-size:12px;line-height:1.5}
+footer{text-align:center;color:#70859e;font-size:11px;padding:18px}
+@media(min-width:650px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<header><div class="brand">SKI MOTION LAB · BETA</div><div class="heading">AI 주행 분석</div><div class="sub">카빙 · 게이트 주행 자세를 프레임 단위로 확인</div></header>
+<main>
+<section class="card">
+<h2>① 영상 불러오기</h2>
+<label class="upload" for="file">＋ 스키 영상 선택</label><input id="file" type="file" accept="video/*">
+<div class="hint" style="margin-top:10px">측면 또는 사선 촬영 영상에서 상체·골반·무릎 관절을 추정합니다. 사람 전신이 화면에 오래 잡힐수록 분석이 안정적입니다.</div>
+</section>
+<section class="card">
+<h2>② 영상 및 관절 추적</h2>
+<div class="stage"><video id="video" controls playsinline></video><canvas id="overlay"></canvas></div>
+<div class="actions"><button id="analyze">AI 자세 분석 시작</button><button class="secondary" id="pause">일시정지</button></div>
+<div class="status" id="status">영상을 선택해 주세요.</div>
+</section>
+<section class="card">
+<h2>③ 현재 프레임 자세 지표</h2>
+<div class="grid">
+<div class="metric"><div class="name">상체 기울기</div><div class="value" id="lean">--</div><div class="unit">수직 기준 · °</div></div>
+<div class="metric"><div class="name">왼쪽 무릎 각도</div><div class="value" id="lknee">--</div><div class="unit">°</div></div>
+<div class="metric"><div class="name">오른쪽 무릎 각도</div><div class="value" id="rknee">--</div><div class="unit">°</div></div>
+<div class="metric"><div class="name">어깨선 기울기</div><div class="value" id="shoulder">--</div><div class="unit">수평 기준 · °</div></div>
+</div>
+<p class="hint">영상 재생 중 현재 프레임의 추정값을 표시합니다. 화면의 원근·카메라 각도에 영향을 받습니다.</p>
+</section>
+<section class="card">
+<h2>④ 주행 변화 그래프</h2>
+<canvas id="chart" width="700" height="180"></canvas>
+<div class="hint">청록색: 상체 기울기 추정값 · 시간 흐름에 따른 변화입니다. 자동 턴 구간 분류는 아직 실험 단계입니다.</div>
+</section>
+<section class="card">
+<h2>⑤ 분석 요약</h2>
+<div class="grid">
+<div class="metric"><div class="name">분석 프레임</div><div class="value" id="frames">0</div></div>
+<div class="metric"><div class="name">추적 성공률</div><div class="value" id="rate">--</div></div>
+<div class="metric"><div class="name">영상 길이</div><div class="value" id="duration">--</div></div>
+<div class="metric"><div class="name">감지된 구간</div><div class="value" id="segments">--</div></div>
+</div>
+<div id="summary" class="hint" style="margin-top:12px">분석을 시작하면 결과가 여기에 표시됩니다.</div>
+</section>
+<section class="card">
+<div class="note"><b>분석 한계</b><br>이 베타는 범용 인체 포즈 추정 모델을 사용합니다. 스키 엣지각, 설면 압력, 실제 무게중심, 게이트 통과 여부를 직접 측정하지 않습니다. 상체 기울기와 무릎 각도는 2D 영상 기반 참고값이며 코칭 판정이나 안전 판단에 사용하면 안 됩니다.</div>
+</section>
+<footer>SKI MOTION LAB · iPhone Safari 최적화 베타</footer>
+</main>
+<script type="module">
+import {PoseLandmarker, FilesetResolver, DrawingUtils} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const $=id=>document.getElementById(id), video=$("video"), canvas=$("overlay"), ctx=canvas.getContext("2d");
+let landmarker=null, samples=[], busy=false, raf=0, url=null, lastTime=-1, ok=0, total=0;
+const status=t=>$("status").textContent=t;
+$("file").addEventListener("change",e=>{
+ const f=e.target.files?.[0]; if(!f)return;
+ if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(f);video.src=url;samples=[];clearOverlay();drawChart();
+ $("duration").textContent="--";$("frames").textContent="0";$("rate").textContent="--";$("segments").textContent="--";
+ status("영상이 준비됐습니다. AI 자세 분석을 시작하세요.");
+});
+$("pause").onclick=()=>video.pause();
+function clearOverlay(){ctx.clearRect(0,0,canvas.width,canvas.height)}
+function angle(a,b,c){const v1=[a.x-b.x,a.y-b.y],v2=[c.x-b.x,c.y-b.y];let d=(v1[0]*v2[0]+v1[1]*v2[1])/(Math.hypot(...v1)*Math.hypot(...v2));return Math.acos(Math.max(-1,Math.min(1,d)))*180/Math.PI}
+function drawPose(lm){
+ const w=canvas.width,h=canvas.height;clearOverlay();
+ const links=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+ ctx.lineWidth=Math.max(3,w/180);ctx.strokeStyle="#55e0d2";ctx.fillStyle="#fff";
+ for(const [a,b] of links){if(lm[a].visibility>.35&&lm[b].visibility>.35){ctx.beginPath();ctx.moveTo(lm[a].x*w,lm[a].y*h);ctx.lineTo(lm[b].x*w,lm[b].y*h);ctx.stroke()}}
+ for(const i of [11,12,13,14,15,16,23,24,25,26,27,28])if(lm[i].visibility>.35){ctx.beginPath();ctx.arc(lm[i].x*w,lm[i].y*h,Math.max(3,w/100),0,Math.PI*2);ctx.fill()}
+}
+function updateMetrics(lm){
+ const vis=i=>lm[i].visibility>.35;
+ const torso=vis(11)&&vis(12)&&vis(23)&&vis(24);
+ if(torso){
+  const sx=(lm[11].x+lm[12].x)/2, sy=(lm[11].y+lm[12].y)/2, hx=(lm[23].x+lm[24].x)/2, hy=(lm[23].y+lm[24].y)/2;
+  const dx=sx-hx,dy=hy-sy; const lean=Math.atan2(dx,dy)*180/Math.PI;
+  $("lean").textContent=Math.abs(lean).toFixed(1); 
+  const sh=Math.atan2(lm[12].y-lm[11].y,lm[12].x-lm[11].x)*180/Math.PI;
+  $("shoulder").textContent=Math.abs(sh).toFixed(1);
+  return {lean:Math.abs(lean), shoulder:Math.abs(sh)};
+ }
+ return null;
+}
+function setKnee(lm,a,b,c,id){if(lm[a].visibility>.35&&lm[b].visibility>.35&&lm[c].visibility>.35)$(id).textContent=angle(lm[a],lm[b],lm[c]).toFixed(0);else $(id).textContent="--"}
+function drawChart(){
+ const c=$("chart"),g=c.getContext("2d"),w=c.width,h=c.height;g.clearRect(0,0,w,h);
+ g.strokeStyle="#28415f";g.lineWidth=1;for(let i=1;i<5;i++){g.beginPath();g.moveTo(0,h*i/5);g.lineTo(w,h*i/5);g.stroke()}
+ if(samples.length<2)return;
+ const max=Math.max(35,...samples.map(s=>s.lean||0)),step=w/(samples.length-1);
+ g.strokeStyle="#55d6d0";g.lineWidth=3;g.beginPath();
+ samples.forEach((s,i)=>{const x=i*step,y=h-12-(s.lean/max)*(h-24);i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke();
+}
+async function init(){
+ if(landmarker)return landmarker;
+ status("AI 모델을 불러오는 중… 처음 실행 시 인터넷 연결이 필요합니다.");
+ const vision=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+ const options={baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"},runningMode:"VIDEO",numPoses:1,minPoseDetectionConfidence:.45,minTrackingConfidence:.45};
+ try{landmarker=await PoseLandmarker.createFromOptions(vision,{...options,baseOptions:{...options.baseOptions,delegate:"GPU"}})}
+ catch(e){landmarker=await PoseLandmarker.createFromOptions(vision,options)}
+ return landmarker;
+}
+$("analyze").onclick=async()=>{
+ if(!video.src){status("먼저 스키 영상을 선택하세요.");return}
+ if(busy)return;busy=true;samples=[];ok=0;total=0;lastTime=-1;
+ try{
+  await init();await video.pause();video.currentTime=0;await new Promise(r=>video.onloadedmetadata?r():video.addEventListener("loadedmetadata",r,{once:true}));
+  canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+  const duration=video.duration; $("duration").textContent=isFinite(duration)?duration.toFixed(1)+"초":"--";
+  const step=1/8; let t=0;
+  while(t<duration){
+   if(Math.abs(video.currentTime-t)>0.015){await new Promise(resolve=>{const done=()=>{video.removeEventListener("seeked",done);resolve()};video.addEventListener("seeked",done,{once:true});video.currentTime=t;});}
+   const result=landmarker.detectForVideo(video,performance.now());total++;
+   if(result.landmarks?.length){
+    const lm=result.landmarks[0],m=updateMetrics(lm);if(m){ok++;samples.push({t,lean:m.lean,shoulder:m.shoulder});drawPose(lm);setKnee(lm,23,25,27,"lknee");setKnee(lm,24,26,28,"rknee")}
+   }
+   if(total%8===0){$("frames").textContent=total;drawChart();status(`분석 중… ${Math.min(100,Math.round(t/duration*100))}%`)}
+   t+=step;
+  }
+  $("frames").textContent=total;$("rate").textContent=total?Math.round(ok/total*100)+"%":"--";drawChart();
+  $("segments").textContent="실험적";
+  $("summary").textContent=ok?`총 ${total}개 프레임 중 ${ok}개에서 신체 중심 관절을 추정했습니다. 상체 기울기 변화 그래프를 확인하고, 영상의 촬영 각도와 함께 해석하세요.`:"사람의 전신을 충분히 감지하지 못했습니다. 더 밝고 전신이 크게 나온 영상을 사용해 주세요.";
+  status("분석 완료");
+ }catch(err){console.error(err);status("분석 오류: "+(err?.message||"모델을 불러오지 못했습니다."));}
+ finally{busy=false}
+};
+video.addEventListener("timeupdate",()=>{
+ if(!landmarker||video.paused||video.ended||video.currentTime===lastTime)return;
+ lastTime=video.currentTime;
+ try{const r=landmarker.detectForVideo(video,performance.now());if(r.landmarks?.length){const lm=r.landmarks[0];canvas.width=video.videoWidth;canvas.height=video.videoHeight;drawPose(lm);const m=updateMetrics(lm);if(m){setKnee(lm,23,25,27,"lknee");setKnee(lm,24,26,28,"rknee")}}}catch(e){}
+});
+</script>
+</body></html>
