@@ -37,8 +37,9 @@ footer{text-align:center;color:#70859e;font-size:11px;padding:18px}
 </section>
 <section class="card">
 <h2>② 영상 및 관절 추적</h2>
-<div class="stage"><video id="video" controls playsinline></video><canvas id="overlay"></canvas></div>
-<div class="actions"><button id="analyze">AI 자세 분석 시작</button><button class="secondary" id="pause">일시정지</button></div>
+<div class="stage"><video id="video" controls playsinline webkit-playsinline></video><canvas id="overlay"></canvas></div>
+<div class="actions"><button class="secondary" id="selectTarget">선수 직접 지정</button><button id="analyze">AI 자세 분석 시작</button><button class="secondary" id="pause">일시정지</button></div>
+<div class="hint">선수 직접 지정을 누른 뒤 영상에서 분석할 선수를 탭하면 해당 위치 주변을 확대해 추적합니다. 자동 모드는 여러 사람 중 이전 위치와 가장 가까운 선수를 우선합니다.</div>
 <div class="status" id="status">영상을 선택해 주세요.</div>
 </section>
 <section class="card">
@@ -48,13 +49,14 @@ footer{text-align:center;color:#70859e;font-size:11px;padding:18px}
 <div class="metric"><div class="name">왼쪽 무릎 각도</div><div class="value" id="lknee">--</div><div class="unit">°</div></div>
 <div class="metric"><div class="name">오른쪽 무릎 각도</div><div class="value" id="rknee">--</div><div class="unit">°</div></div>
 <div class="metric"><div class="name">어깨선 기울기</div><div class="value" id="shoulder">--</div><div class="unit">수평 기준 · °</div></div>
+<div class="metric"><div class="name">추적 신뢰도</div><div class="value" id="confidence">--</div><div class="unit">관절 가시성 평균</div></div>
 </div>
 <p class="hint">영상 재생 중 현재 프레임의 추정값을 표시합니다. 화면의 원근·카메라 각도에 영향을 받습니다.</p>
 </section>
 <section class="card">
 <h2>④ 주행 변화 그래프</h2>
 <canvas id="chart" width="700" height="180"></canvas>
-<div class="hint">청록색: 상체 기울기 추정값 · 시간 흐름에 따른 변화입니다. 자동 턴 구간 분류는 아직 실험 단계입니다.</div>
+<div class="hint">청록색: 상체 기울기 추정값. 위치 추적은 다중 인물 후보 중 이전 프레임과 가까운 대상을 선택하며, 직접 지정 시 주변 영역을 확대 분석합니다.</div>
 </section>
 <section class="card">
 <h2>⑤ 분석 요약</h2>
@@ -65,9 +67,10 @@ footer{text-align:center;color:#70859e;font-size:11px;padding:18px}
 <div class="metric"><div class="name">감지된 구간</div><div class="value" id="segments">--</div></div>
 </div>
 <div id="summary" class="hint" style="margin-top:12px">분석을 시작하면 결과가 여기에 표시됩니다.</div>
+<div class="actions"><button class="secondary" id="export">분석 CSV 저장</button><button class="secondary" id="resetTarget">선수 선택 초기화</button></div>
 </section>
 <section class="card">
-<div class="note"><b>분석 한계</b><br>이 베타는 범용 인체 포즈 추정 모델을 사용합니다. 스키 엣지각, 설면 압력, 실제 무게중심, 게이트 통과 여부를 직접 측정하지 않습니다. 상체 기울기와 무릎 각도는 2D 영상 기반 참고값이며 코칭 판정이나 안전 판단에 사용하면 안 됩니다.</div>
+<div class="note"><b>분석 한계</b><br>이번 버전은 다중 인물 후보 선택, 이전 위치 기반 추적, 선수 직접 지정 확대 분석, 관절 신뢰도 필터와 평활화를 추가했습니다. 그래도 원거리 선수의 관절이 가려지거나 화면에서 매우 작으면 실패할 수 있습니다. 측정값은 2D 영상 기반 참고값이며 스키 엣지각·설면 압력·실제 무게중심·게이트 통과 여부를 직접 측정하지 않습니다.</div>
 </section>
 <footer>SKI MOTION LAB · iPhone Safari 최적화 베타</footer>
 </main>
@@ -75,6 +78,8 @@ footer{text-align:center;color:#70859e;font-size:11px;padding:18px}
 import {PoseLandmarker, FilesetResolver, DrawingUtils} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 const $=id=>document.getElementById(id), video=$("video"), canvas=$("overlay"), ctx=canvas.getContext("2d");
 let landmarker=null, samples=[], busy=false, raf=0, url=null, lastTime=-1, ok=0, total=0;
+let targetPoint=null, lastCenter=null, smoothed=null, selectMode=false;
+const poseCanvas=document.createElement('canvas'), poseCtx=poseCanvas.getContext('2d');
 const status=t=>$("status").textContent=t;
 $("file").addEventListener("change",e=>{
  const f=e.target.files?.[0]; if(!f)return;
@@ -84,28 +89,51 @@ $("file").addEventListener("change",e=>{
 });
 $("pause").onclick=()=>video.pause();
 function clearOverlay(){ctx.clearRect(0,0,canvas.width,canvas.height)}
-function angle(a,b,c){const v1=[a.x-b.x,a.y-b.y],v2=[c.x-b.x,c.y-b.y];let d=(v1[0]*v2[0]+v1[1]*v2[1])/(Math.hypot(...v1)*Math.hypot(...v2));return Math.acos(Math.max(-1,Math.min(1,d)))*180/Math.PI}
+function setStatus(t){status(t)}
+$('selectTarget').onclick=()=>{selectMode=true;status('영상에서 분석할 선수의 몸통 중앙을 탭하세요.');};
+$('resetTarget').onclick=()=>{targetPoint=null;lastCenter=null;smoothed=null;selectMode=false;status('선수 선택이 초기화됐습니다. 자동 추적 모드입니다.');};
+$('video').addEventListener('click',e=>{if(!selectMode)return;const r=video.getBoundingClientRect();targetPoint={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height};lastCenter=null;selectMode=false;status('선수 위치 지정 완료. 해당 위치 주변을 확대해 추적합니다.');});
+$('export').onclick=()=>{if(!samples.length){status('저장할 분석 결과가 없습니다.');return;}const rows=['time_sec,torso_lean_deg,left_knee_deg,right_knee_deg,shoulder_tilt_deg,confidence',...samples.map(x=>[x.t.toFixed(3),x.lean??'',x.lknee??'',x.rknee??'',x.shoulder??'',x.confidence??''].join(','))];const blob=new Blob(['\ufeff'+rows.join('\n')],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='ski-motion-analysis.csv';a.click();URL.revokeObjectURL(a.href);};
+function angle(a,b,c){const v1=[a.x-b.x,a.y-b.y],v2=[c.x-b.x,c.y-b.y];const den=Math.hypot(...v1)*Math.hypot(...v2);if(!den)return null;let d=(v1[0]*v2[0]+v1[1]*v2[1])/den;return Math.acos(Math.max(-1,Math.min(1,d)))*180/Math.PI}
 function drawPose(lm){
  const w=canvas.width,h=canvas.height;clearOverlay();
  const links=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
- ctx.lineWidth=Math.max(3,w/180);ctx.strokeStyle="#55e0d2";ctx.fillStyle="#fff";
- for(const [a,b] of links){if(lm[a].visibility>.35&&lm[b].visibility>.35){ctx.beginPath();ctx.moveTo(lm[a].x*w,lm[a].y*h);ctx.lineTo(lm[b].x*w,lm[b].y*h);ctx.stroke()}}
- for(const i of [11,12,13,14,15,16,23,24,25,26,27,28])if(lm[i].visibility>.35){ctx.beginPath();ctx.arc(lm[i].x*w,lm[i].y*h,Math.max(3,w/100),0,Math.PI*2);ctx.fill()}
+ ctx.lineWidth=Math.max(3,w/220);ctx.strokeStyle='#55e0d2';ctx.fillStyle='#fff';
+ for(const [a,b] of links){if(lm[a].visibility>.48&&lm[b].visibility>.48){ctx.beginPath();ctx.moveTo(lm[a].x*w,lm[a].y*h);ctx.lineTo(lm[b].x*w,lm[b].y*h);ctx.stroke()}}
+ for(const i of [11,12,13,14,15,16,23,24,25,26,27,28])if(lm[i].visibility>.48){ctx.beginPath();ctx.arc(lm[i].x*w,lm[i].y*h,Math.max(3,w/115),0,Math.PI*2);ctx.fill()}
+}
+function mapCropLandmarks(lm, crop){return lm.map(p=>({...p,x:crop.x+p.x*crop.w,y:crop.y+p.y*crop.h}));}
+function choosePose(poses){
+ if(!poses?.length)return null;
+ const candidates=poses.map(lm=>{const ids=[11,12,23,24],good=ids.filter(i=>lm[i].visibility>.45);const center=good.length?{x:good.reduce((a,i)=>a+lm[i].x,0)/good.length,y:good.reduce((a,i)=>a+lm[i].y,0)/good.length}:null;const conf=good.length?good.reduce((a,i)=>a+lm[i].visibility,0)/good.length:0;return {lm,center,conf};}).filter(x=>x.center&&x.conf>.42);
+ if(!candidates.length)return null;
+ const ref=lastCenter||targetPoint;
+ candidates.sort((a,b)=>{if(!ref)return b.conf-a.conf;const da=Math.hypot(a.center.x-ref.x,a.center.y-ref.y),db=Math.hypot(b.center.x-ref.x,b.center.y-ref.y);return (da+(1-a.conf)*.25)-(db+(1-b.conf)*.25)});
+ const best=candidates[0];if(ref&&Math.hypot(best.center.x-ref.x,best.center.y-ref.y)>.32)return null;
+ lastCenter={x:best.center.x,y:best.center.y};return best;
+}
+function getPoseFrame(source, timestamp){
+ let crop={x:0,y:0,w:1,h:1}, input=source;
+ if(targetPoint){const vw=video.videoWidth,vh=video.videoHeight;const aspect=vw/vh;const cw=Math.min(1,Math.max(.22,.48)),ch=Math.min(1,cw*aspect);crop={x:Math.max(0,Math.min(1-cw,targetPoint.x-cw/2)),y:Math.max(0,Math.min(1-ch,targetPoint.y-ch/2)),w:cw,h:ch};poseCanvas.width=640;poseCanvas.height=Math.round(640/aspect);poseCtx.drawImage(source,crop.x*vw,crop.y*vh,crop.w*vw,crop.h*vh,0,0,poseCanvas.width,poseCanvas.height);input=poseCanvas;if(!lastCenter)lastCenter={x:(targetPoint.x-crop.x)/crop.w,y:(targetPoint.y-crop.y)/crop.h};}
+ const result=landmarker.detectForVideo(input,timestamp);let best=choosePose(result.landmarks);if(!best)return null;
+ let lm=best.lm;if(targetPoint)lm=mapCropLandmarks(lm,crop);
+ return {lm,confidence:best.conf};
 }
 function updateMetrics(lm){
- const vis=i=>lm[i].visibility>.35;
- const torso=vis(11)&&vis(12)&&vis(23)&&vis(24);
- if(torso){
-  const sx=(lm[11].x+lm[12].x)/2, sy=(lm[11].y+lm[12].y)/2, hx=(lm[23].x+lm[24].x)/2, hy=(lm[23].y+lm[24].y)/2;
-  const dx=sx-hx,dy=hy-sy; const lean=Math.atan2(dx,dy)*180/Math.PI;
-  $("lean").textContent=Math.abs(lean).toFixed(1); 
-  const sh=Math.atan2(lm[12].y-lm[11].y,lm[12].x-lm[11].x)*180/Math.PI;
-  $("shoulder").textContent=Math.abs(sh).toFixed(1);
-  return {lean:Math.abs(lean), shoulder:Math.abs(sh)};
- }
- return null;
+ const vis=i=>(lm[i]?.visibility??0)>.5;
+ const torso=vis(11)&&vis(12)&&vis(23)&&vis(24);if(!torso)return null;
+ const sx=(lm[11].x+lm[12].x)/2,sy=(lm[11].y+lm[12].y)/2,hx=(lm[23].x+lm[24].x)/2,hy=(lm[23].y+lm[24].y)/2;
+ const dx=sx-hx,dy=hy-sy;const lean=Math.atan2(dx,dy)*180/Math.PI;
+ const shoulder=Math.atan2(lm[12].y-lm[11].y,lm[12].x-lm[11].x)*180/Math.PI;
+ const lk=vis(23)&&vis(25)&&vis(27)?angle(lm[23],lm[25],lm[27]):null;
+ const rk=vis(24)&&vis(26)&&vis(28)?angle(lm[24],lm[26],lm[28]):null;
+ const ids=[11,12,23,24,25,26,27,28],confidence=ids.reduce((a,i)=>a+(lm[i].visibility||0),0)/ids.length;
+ const raw={lean:Math.abs(lean),shoulder:Math.abs(shoulder),lknee:lk,rknee:rk,confidence};
+ if(confidence<.55)return null;
+ const alpha=.35;smoothed=smoothed?Object.fromEntries(Object.keys(raw).map(k=>[k,raw[k]==null?null:(smoothed[k]==null?raw[k]:smoothed[k]*(1-alpha)+raw[k]*alpha)])):raw;
+ $('lean').textContent=smoothed.lean.toFixed(1);$('shoulder').textContent=smoothed.shoulder.toFixed(1);$('lknee').textContent=smoothed.lknee==null?'--':smoothed.lknee.toFixed(0);$('rknee').textContent=smoothed.rknee==null?'--':smoothed.rknee.toFixed(0);$('confidence').textContent=Math.round(confidence*100)+'%';
+ return {...smoothed};
 }
-function setKnee(lm,a,b,c,id){if(lm[a].visibility>.35&&lm[b].visibility>.35&&lm[c].visibility>.35)$(id).textContent=angle(lm[a],lm[b],lm[c]).toFixed(0);else $(id).textContent="--"}
 function drawChart(){
  const c=$("chart"),g=c.getContext("2d"),w=c.width,h=c.height;g.clearRect(0,0,w,h);
  g.strokeStyle="#28415f";g.lineWidth=1;for(let i=1;i<5;i++){g.beginPath();g.moveTo(0,h*i/5);g.lineTo(w,h*i/5);g.stroke()}
@@ -118,7 +146,7 @@ async function init(){
  if(landmarker)return landmarker;
  status("AI 모델을 불러오는 중… 처음 실행 시 인터넷 연결이 필요합니다.");
  const vision=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
- const options={baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"},runningMode:"VIDEO",numPoses:1,minPoseDetectionConfidence:.45,minTrackingConfidence:.45};
+ const options={baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"},runningMode:"VIDEO",numPoses:5,minPoseDetectionConfidence:.42,minTrackingConfidence:.45,minPosePresenceConfidence:.45};
  try{landmarker=await PoseLandmarker.createFromOptions(vision,{...options,baseOptions:{...options.baseOptions,delegate:"GPU"}})}
  catch(e){landmarker=await PoseLandmarker.createFromOptions(vision,options)}
  return landmarker;
@@ -133,10 +161,8 @@ $("analyze").onclick=async()=>{
   const step=1/8; let t=0;
   while(t<duration){
    if(Math.abs(video.currentTime-t)>0.015){await new Promise(resolve=>{const done=()=>{video.removeEventListener("seeked",done);resolve()};video.addEventListener("seeked",done,{once:true});video.currentTime=t;});}
-   const result=landmarker.detectForVideo(video,performance.now());total++;
-   if(result.landmarks?.length){
-    const lm=result.landmarks[0],m=updateMetrics(lm);if(m){ok++;samples.push({t,lean:m.lean,shoulder:m.shoulder});drawPose(lm);setKnee(lm,23,25,27,"lknee");setKnee(lm,24,26,28,"rknee")}
-   }
+   const tracked=getPoseFrame(video,performance.now());total++;
+   if(tracked){const lm=tracked.lm,m=updateMetrics(lm);if(m){ok++;samples.push({t,...m});drawPose(lm)}}
    if(total%8===0){$("frames").textContent=total;drawChart();status(`분석 중… ${Math.min(100,Math.round(t/duration*100))}%`)}
    t+=step;
   }
@@ -150,7 +176,7 @@ $("analyze").onclick=async()=>{
 video.addEventListener("timeupdate",()=>{
  if(!landmarker||video.paused||video.ended||video.currentTime===lastTime)return;
  lastTime=video.currentTime;
- try{const r=landmarker.detectForVideo(video,performance.now());if(r.landmarks?.length){const lm=r.landmarks[0];canvas.width=video.videoWidth;canvas.height=video.videoHeight;drawPose(lm);const m=updateMetrics(lm);if(m){setKnee(lm,23,25,27,"lknee");setKnee(lm,24,26,28,"rknee")}}}catch(e){}
+ try{const tracked=getPoseFrame(video,performance.now());if(tracked){canvas.width=video.videoWidth;canvas.height=video.videoHeight;drawPose(tracked.lm);updateMetrics(tracked.lm)}}catch(e){}
 });
 </script>
 </body></html>
